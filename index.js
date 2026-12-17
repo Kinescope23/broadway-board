@@ -14,8 +14,6 @@ const pool = new Pool({
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 
-import { validate } from '@tma.js/init-data';
-
 async function authMiddleware(req, res, next) {
   const authHeader = req.headers.authorization || '';
   const [authType, authData] = authHeader.split(' ');
