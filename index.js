@@ -1,6 +1,5 @@
 import express from 'express';
 import pg from 'pg';
-import { validate } from '@tma.js/init-data';
 
 const { Pool } = pg;
 const app = express();
@@ -14,6 +13,38 @@ const pool = new Pool({
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 
+import { createHmac } from 'crypto';
+
+function validateInitData(initData, botToken) {
+  const params = new URLSearchParams(initData);
+  const hash = params.get('hash');
+  if (!hash) throw new Error('Missing hash');
+  params.delete('hash');
+
+  const dataCheckString = Array.from(params.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join('\n');
+
+  const secretKey = createHmac('sha256', 'WebAppData')
+    .update(botToken)
+    .digest();
+
+  const computedHash = createHmac('sha256', secretKey)
+    .update(dataCheckString)
+    .digest('hex');
+
+  if (computedHash !== hash) throw new Error('Invalid signature');
+
+  const authDate = parseInt(params.get('auth_date') ?? '0', 10);
+  if (Date.now() / 1000 - authDate > 3600) throw new Error('Expired');
+
+  const userParam = params.get('user');
+  if (!userParam) throw new Error('Missing user');
+
+  return JSON.parse(userParam);
+}
+
 async function authMiddleware(req, res, next) {
   const authHeader = req.headers.authorization || '';
   const [authType, authData] = authHeader.split(' ');
@@ -23,13 +54,12 @@ async function authMiddleware(req, res, next) {
   }
 
   try {
-    // validate теперь async и возвращает распарсенные данные
-    const initData = await validate(authData, BOT_TOKEN, { expiresIn: 3600 });
-    req.userId = initData.user?.id;
-    req.userName = initData.user?.first_name || 'Anonymous';
+    const user = validateInitData(authData, BOT_TOKEN);
+    req.userId = user.id;
+    req.userName = user.first_name || 'Anonymous';
     next();
   } catch (e) {
-    return res.status(401).json({ error: 'Invalid init data' });
+    return res.status(401).json({ error: e.message });
   }
 }
 
