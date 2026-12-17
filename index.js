@@ -14,7 +14,8 @@ const pool = new Pool({
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 
-// Middleware: проверка initData
+import { validate } from '@tma.js/init-data';
+
 async function authMiddleware(req, res, next) {
   const authHeader = req.headers.authorization || '';
   const [authType, authData] = authHeader.split(' ');
@@ -24,7 +25,7 @@ async function authMiddleware(req, res, next) {
   }
 
   try {
-    // Срок действия initData — 1 час
+    // validate теперь async и возвращает распарсенные данные
     const initData = await validate(authData, BOT_TOKEN, { expiresIn: 3600 });
     req.userId = initData.user?.id;
     req.userName = initData.user?.first_name || 'Anonymous';
