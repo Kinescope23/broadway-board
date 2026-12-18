@@ -170,27 +170,51 @@ function updatePublishButton() {
 
 async function pickPhoto() {
   try {
-    const files = await tg.openFilePicker({
-      allowMultiple: false,
-      accept: ['image/jpeg', 'image/png'],
-    });
+    // Проверяем, доступен ли openFilePicker
+    if (typeof tg.openFilePicker === 'function') {
+      const files = await tg.openFilePicker({
+        allowMultiple: false,
+        accept: ['image/jpeg', 'image/png'],
+      });
 
-    if (!files || files.length === 0) return;
+      if (!files || files.length === 0) return;
 
-    const selectedFile = files[0];
-    selectedPhotoBlob = await selectedFile.getBlob();
-
-    const url = URL.createObjectURL(selectedPhotoBlob);
-    const preview = document.getElementById('photo-preview');
-    if (preview) {
-      preview.innerHTML = `<img src="${url}" alt="Превью">`;
-      preview.classList.remove('hidden');
+      const selectedFile = files[0];
+      selectedPhotoBlob = await selectedFile.getBlob();
+      showPreview(selectedPhotoBlob);
+      updatePublishButton();
+      return;
     }
 
-    updatePublishButton();
+    // Резервный вариант: стандартный input type="file"
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/jpeg,image/png';
+    input.style.display = 'none';
+
+    input.onchange = (event) => {
+      const file = event.target.files?.[0];
+      if (!file) return;
+      selectedPhotoBlob = file;
+      showPreview(file);
+      updatePublishButton();
+      input.remove();
+    };
+
+    document.body.appendChild(input);
+    input.click();
   } catch (e) {
     console.error('pickPhoto failed:', e);
     tg.showAlert('Не удалось выбрать фото');
+  }
+}
+
+function showPreview(blob) {
+  const url = URL.createObjectURL(blob);
+  const preview = document.getElementById('photo-preview');
+  if (preview) {
+    preview.innerHTML = `<img src="${url}" alt="Превью">`;
+    preview.classList.remove('hidden');
   }
 }
 
