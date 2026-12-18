@@ -141,11 +141,16 @@ html, body {
     .like-btn.liked {
         background: #e63946;
         color: #fff;
+        opacity: 1;
     }
 
+    .like-btn.liked:disabled {
+            opacity: 1;
+            cursor: default;
+        }
+
     .like-btn:disabled {
-        opacity: 0.6;
-        cursor: not-allowed;
+        cursor: default;
     }
 
 .delete-btn {

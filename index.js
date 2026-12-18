@@ -21,6 +21,7 @@ const pool = new Pool({
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const CHANNEL_ID = process.env.CHANNEL_ID;
 const MAX_CAPTION_LENGTH = 200;
+const MAX_POSTS_PER_USER = 2;
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const ALLOWED_MIME = ['image/jpeg', 'image/png', 'image/webp'];
 
@@ -72,35 +73,49 @@ function validateInitData(initData, botToken) {
   return JSON.parse(userParam);
 }
 
-async function authMiddleware(req, res, next) {
+async function tryAuthenticate(req) {
   const authHeader = req.headers.authorization || '';
   const [authType, authData] = authHeader.split(' ');
-
-  if (authType !== 'tma' || !authData) {
-    return res.status(401).json({ error: 'Unauthorized' });
-  }
+  if (authType !== 'tma' || !authData) return null;
 
   try {
     const user = validateInitData(authData, BOT_TOKEN);
-    req.userId = user.id;
-    req.userName = (user.first_name || 'Anonymous').slice(0, 64);
-    req.isAdmin = ADMIN_IDS.includes(user.id);
+    return {
+      userId: user.id,
+      userName: (user.first_name || 'Anonymous').slice(0, 64),
+      isAdmin: ADMIN_IDS.includes(user.id),
+    };
+  } catch (e) {
+    return null;
+  }
+}
 
-    // Проверка бана (админов не баним)
-    if (!req.isAdmin) {
+async function authMiddleware(req, res, next) {
+  const auth = await tryAuthenticate(req);
+  if (!auth) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+
+  req.userId = auth.userId;
+  req.userName = auth.userName;
+  req.isAdmin = auth.isAdmin;
+
+  if (!req.isAdmin) {
+    try {
       const { rows } = await pool.query(
         'SELECT user_id FROM banned_users WHERE user_id = $1',
         [req.userId]
       );
       if (rows.length > 0) {
-        return res.status(403).json({ error: 'Вы забанены и не можете пользоваться приложением' });
+        return res.status(403).json({ error: 'Вы забанены и не можете пользоваться приложением', code: 'BANNED' });
       }
+    } catch (e) {
+      console.error('Ban check error:', e);
+      return res.status(500).json({ error: 'Ошибка базы данных' });
     }
-
-    next();
-  } catch (e) {
-    return res.status(401).json({ error: e.message });
   }
+
+  next();
 }
 
 function sanitizeCaption(caption) {
@@ -111,14 +126,26 @@ function sanitizeCaption(caption) {
 // ---------- Лента ----------
 app.get('/api/posts', async (req, res) => {
   try {
-    const { rows } = await pool.query(`
-      SELECT p.*, COUNT(l.id)::int AS likes_count
+    const auth = await tryAuthenticate(req);
+    const userId = auth?.userId ?? 0;
+
+    const { rows } = await pool.query(
+      `
+      SELECT p.*,
+             COUNT(l.id)::int AS likes_count,
+             EXISTS (
+               SELECT 1 FROM likes ml
+               WHERE ml.post_id = p.id AND ml.voter_id = $1
+             ) AS liked_by_me
       FROM posts p
       LEFT JOIN likes l ON p.id = l.post_id
       WHERE p.user_id NOT IN (SELECT user_id FROM banned_users)
       GROUP BY p.id
       ORDER BY p.created_at DESC
-    `);
+      `,
+      [userId]
+    );
+
     res.json(rows);
   } catch (e) {
     console.error('GET /api/posts error:', e);
@@ -138,6 +165,17 @@ app.post('/api/posts', authMiddleware, async (req, res) => {
   }
 
   try {
+    const { rows: countRows } = await pool.query(
+      'SELECT COUNT(*)::int AS count FROM posts WHERE user_id = $1',
+      [req.userId]
+    );
+    if (countRows[0].count >= MAX_POSTS_PER_USER) {
+      return res.status(409).json({
+        error: `Можно опубликовать не более ${MAX_POSTS_PER_USER} афиш. Удалите старую, чтобы добавить новую.`,
+        code: 'POST_LIMIT',
+      });
+    }
+
     const { rows } = await pool.query(
       'INSERT INTO posts (user_id, user_name, photo_url, caption) VALUES ($1, $2, $3, $4) RETURNING *',
       [req.userId, req.userName, photo_url, caption]
@@ -152,7 +190,7 @@ app.post('/api/posts', authMiddleware, async (req, res) => {
 // ---------- Удаление поста админом ----------
 app.delete('/api/posts/:id', authMiddleware, async (req, res) => {
   if (!req.isAdmin) {
-    return res.status(403).json({ error: 'Только администратор может удалять посты' });
+    return res.status(403).json({ error: 'Только администратор может удалять посты', code: 'NOT_ADMIN' });
   }
 
   const postId = Number(req.params.id);
@@ -186,7 +224,7 @@ app.post('/api/like', authMiddleware, async (req, res) => {
       [req.userId]
     );
     if (countRows[0].count >= 3) {
-      return res.status(403).json({ error: 'Лимит лайков исчерпан (макс. 3)' });
+      return res.status(429).json({ error: 'Лимит лайков исчерпан (макс. 3)', code: 'LIKE_LIMIT' });
     }
 
     const { rows: postRows } = await pool.query('SELECT id FROM posts WHERE id = $1', [postId]);
@@ -201,7 +239,7 @@ app.post('/api/like', authMiddleware, async (req, res) => {
     res.json({ ok: true });
   } catch (e) {
     if (e.code === '23505') {
-      return res.status(409).json({ error: 'Вы уже лайкали этот пост' });
+      return res.status(409).json({ error: 'Вы уже лайкали этот пост', code: 'ALREADY_LIKED' });
     }
     console.error('POST /api/like error:', e);
     res.status(500).json({ error: 'Ошибка базы данных' });
@@ -215,9 +253,15 @@ app.get('/api/me', authMiddleware, async (req, res) => {
       'SELECT COUNT(*)::int AS used FROM likes WHERE voter_id = $1',
       [req.userId]
     );
+    const { rows: postRows } = await pool.query(
+      'SELECT COUNT(*)::int AS count FROM posts WHERE user_id = $1',
+      [req.userId]
+    );
     res.json({
       used: rows[0].used,
       remaining: Math.max(0, 3 - rows[0].used),
+      postsCount: postRows[0].count,
+      maxPosts: MAX_POSTS_PER_USER,
       isAdmin: req.isAdmin,
     });
   } catch (e) {
@@ -277,11 +321,9 @@ app.post('/api/upload', authMiddleware, upload.single('photo'), async (req, res)
 });
 
 // ---------- Админские эндпоинты ----------
-
-// Забанить пользователя (по user_id). Удаляет все его посты и лайки.
 app.post('/api/admin/ban', authMiddleware, async (req, res) => {
   if (!req.isAdmin) {
-    return res.status(403).json({ error: 'Только администратор может банить' });
+    return res.status(403).json({ error: 'Только администратор может банить', code: 'NOT_ADMIN' });
   }
 
   const userId = Number(req.body.userId);
@@ -293,20 +335,24 @@ app.post('/api/admin/ban', authMiddleware, async (req, res) => {
   }
 
   try {
-    // Находим имя (из последнего поста), если есть
     const { rows: userRows } = await pool.query(
       'SELECT user_name FROM posts WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1',
       [userId]
     );
     const userName = userRows[0]?.user_name || 'Unknown';
 
-    // Удаляем все посты пользователя (лайки уйдут каскадом)
-    const { rowCount } = await pool.query('DELETE FROM posts WHERE user_id = $1', [userId]);
+    const postIdsResult = await pool.query(
+      'SELECT id FROM posts WHERE user_id = $1',
+      [userId]
+    );
+    const postIds = postIdsResult.rows.map((r) => r.id);
 
-    // Удаляем лайки, которые этот пользователь ставил другим
+    if (postIds.length > 0) {
+      await pool.query('DELETE FROM likes WHERE post_id = ANY($1::int[])', [postIds]);
+    }
+    const { rowCount } = await pool.query('DELETE FROM posts WHERE user_id = $1', [userId]);
     await pool.query('DELETE FROM likes WHERE voter_id = $1', [userId]);
 
-    // Добавляем в бан
     await pool.query(
       'INSERT INTO banned_users (user_id, user_name) VALUES ($1, $2) ON CONFLICT (user_id) DO NOTHING',
       [userId, userName]
@@ -319,10 +365,9 @@ app.post('/api/admin/ban', authMiddleware, async (req, res) => {
   }
 });
 
-// Разбанить пользователя
 app.post('/api/admin/unban', authMiddleware, async (req, res) => {
   if (!req.isAdmin) {
-    return res.status(403).json({ error: 'Только администратор может разбанить' });
+    return res.status(403).json({ error: 'Только администратор может разбанить', code: 'NOT_ADMIN' });
   }
 
   const userId = Number(req.body.userId);
@@ -345,10 +390,9 @@ app.post('/api/admin/unban', authMiddleware, async (req, res) => {
   }
 });
 
-// Список забаненных
 app.get('/api/admin/bans', authMiddleware, async (req, res) => {
   if (!req.isAdmin) {
-    return res.status(403).json({ error: 'Только администратор может просматривать баны' });
+    return res.status(403).json({ error: 'Только администратор может просматривать баны', code: 'NOT_ADMIN' });
   }
 
   try {

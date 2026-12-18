@@ -1,29 +1,9 @@
 const tg = window.Telegram.WebApp;
 tg.ready();
 tg.expand();
-tg.isVerticalSwipesEnabled && (tg.isVerticalSwipesEnabled = false);
-
-// Подгонка под visualViewport (iOS клавиатура)
-if (window.visualViewport) {
-  const vv = window.visualViewport;
-  const onResize = () => {
-    document.documentElement.style.setProperty('--vh', `${vv.height}px`);
-  };
-  vv.addEventListener('resize', onResize);
-  vv.addEventListener('scroll', onResize);
-  onResize();
+if (typeof tg.isVerticalSwipesEnabled !== 'undefined') {
+  tg.isVerticalSwipesEnabled = false;
 }
-
-// Закрытие клавиатуры по тапу на фон модалки
-document.addEventListener('click', (e) => {
-  const modal = document.getElementById('create-modal');
-  if (!modal || modal.classList.contains('hidden')) return;
-  if (e.target === modal) {
-    document.activeElement?.blur?.();
-    // если хотите, чтобы тап по фону ещё и закрывал модалку — раскомментируйте:
-    // closeModal();
-  }
-});
 
 const initDataRaw = tg.initData;
 const currentUser = tg.initDataUnsafe?.user || null;
@@ -46,20 +26,16 @@ function authHeaders(extra = {}) {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
-  // 1. Всегда скрываем модалки
   const createModal = document.getElementById('create-modal');
   if (createModal) createModal.classList.add('hidden');
   const bansModal = document.getElementById('bans-modal');
   if (bansModal) bansModal.classList.add('hidden');
 
-  // 2. Имя пользователя
   const userNameEl = document.getElementById('user-name');
   if (userNameEl) userNameEl.textContent = currentUser?.first_name || '';
 
-  // 3. Вешаем обработчики СРАЗУ, до любых сетевых запросов
   bindHandlers();
 
-  // 4. Загружаем данные с защитой от падения
   try {
     await loadMe();
   } catch (e) {
@@ -70,6 +46,28 @@ document.addEventListener('DOMContentLoaded', async () => {
   } catch (e) {
     console.warn('loadPosts failed at startup:', e);
   }
+
+  // Подгонка под visualViewport (iOS)
+  if (window.visualViewport) {
+    const vv = window.visualViewport;
+    const onResize = () => {
+      document.documentElement.style.setProperty('--vh', `${vv.height}px`);
+    };
+    vv.addEventListener('resize', onResize);
+    vv.addEventListener('scroll', onResize);
+    onResize();
+  }
+
+  // Тап по фону модалки — скрыть клавиатуру
+  document.addEventListener('click', (e) => {
+    const modal = document.getElementById('create-modal');
+    if (!modal || modal.classList.contains('hidden')) return;
+    if (e.target === modal) {
+      if (document.activeElement && document.activeElement.blur) {
+        document.activeElement.blur();
+      }
+    }
+  });
 });
 
 function bindHandlers() {
@@ -160,7 +158,9 @@ function renderGallery(posts) {
             <p class="poster-caption">${escapeHtml(post.caption)}</p>
             <div class="poster-footer">
               <span class="poster-author">${escapeHtml(post.user_name)}</span>
-              <button class="like-btn" onclick="likePost(${post.id}, this)">
+              <button class="like-btn ${post.liked_by_me ? 'liked' : ''}"
+                      onclick="likePost(${post.id}, this)"
+                      ${post.liked_by_me ? 'disabled' : ''}>
                 <span class="like-count">${post.likes_count}</span>
               </button>
             </div>
@@ -189,9 +189,23 @@ window.likePost = async function (postId, btn) {
       const countEl = btn.querySelector('.like-count');
       if (countEl) countEl.textContent = parseInt(countEl.textContent, 10) + 1;
       await loadMe();
+      // обновим кэш, чтобы после перерисовки подсветка сохранилась
+      const post = cachedPosts.find((p) => p.id === postId);
+      if (post) {
+        post.liked_by_me = true;
+        post.likes_count += 1;
+      }
+    } else if (res.status === 429) {
+      tg.showAlert('Лимит лайков исчерпан (макс. 3)');
     } else if (res.status === 403) {
-      tg.showAlert('Вы забанены');
-      await loadPosts();
+      const err = await res.json().catch(() => ({}));
+      if (err.code === 'BANNED') {
+        showBannedScreen();
+      } else {
+        tg.showAlert(err.error || 'Ошибка');
+      }
+    } else if (res.status === 409) {
+      tg.showAlert('Вы уже лайкали этот пост');
     } else {
       const err = await res.json().catch(() => ({}));
       tg.showAlert(err.error || 'Ошибка');
@@ -264,7 +278,8 @@ async function loadMe() {
       headers: authHeaders(),
     });
     if (res.status === 403) {
-      showBannedScreen();
+      const err = await res.json().catch(() => ({}));
+      if (err.code === 'BANNED') showBannedScreen();
       return;
     }
     if (!res.ok) return;
@@ -286,14 +301,17 @@ async function loadMe() {
 
 function openModal() {
   const modal = document.getElementById('create-modal');
-  if (modal) modal.classList.remove('hidden');
-  // Прокручиваем модалку вверх, чтобы поле было видно
-  const content = modal?.querySelector('.modal-content');
-  if (content) content.scrollTop = 0;
+  if (modal) {
+    modal.classList.remove('hidden');
+    const content = modal.querySelector('.modal-content');
+    if (content) content.scrollTop = 0;
+  }
 }
 
 function closeModal() {
-  document.activeElement?.blur?.();
+  if (document.activeElement && document.activeElement.blur) {
+    document.activeElement.blur();
+  }
   const modal = document.getElementById('create-modal');
   if (modal) modal.classList.add('hidden');
 
@@ -412,6 +430,7 @@ async function publishPost() {
 
     closeModal();
     await loadPosts();
+    await loadMe();
     tg.showAlert('Афиша опубликована');
   } catch (e) {
     console.error('publishPost failed:', e);
