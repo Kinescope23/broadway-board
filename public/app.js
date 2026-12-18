@@ -21,6 +21,8 @@ function authHeaders(extra = {}) {
   return { Authorization: `tma ${initDataRaw}`, ...extra };
 }
 
+let cachedPosts = [];
+
 document.addEventListener('DOMContentLoaded', async () => {
   const modal = document.getElementById('create-modal');
   if (modal) modal.classList.add('hidden');
@@ -30,8 +32,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     userNameEl.textContent = currentUser?.first_name || '';
   }
 
-  await loadPosts();
+  // Сначала узнаём права (isAdmin), потом рендерим ленту
   await loadMe();
+  await loadPosts();
 
   const openBtn = document.getElementById('open-create-btn');
   if (openBtn) openBtn.addEventListener('click', openModal);
@@ -54,14 +57,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 });
 
-function updateCharCounter() {
-  const captionInput = document.getElementById('caption-input');
-  const charCount = document.getElementById('char-count');
-  if (captionInput && charCount) {
-    charCount.textContent = captionInput.value.length;
-  }
-}
-
 async function loadPosts() {
   const app = document.getElementById('app');
   if (!app) return;
@@ -70,11 +65,40 @@ async function loadPosts() {
       headers: authHeaders(),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const posts = await res.json();
-    renderGallery(posts);
+    cachedPosts = await res.json();
+    renderGallery(cachedPosts);
   } catch (e) {
     console.error('loadPosts failed:', e);
     app.innerHTML = `<div class="empty">Не удалось загрузить ленту.<br>Попробуйте позже.</div>`;
+  }
+}
+
+async function loadMe() {
+  try {
+    const res = await fetch(`${API_BASE}/api/me`, {
+      headers: authHeaders(),
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    const likesEl = document.getElementById('likes-left');
+    if (likesEl) likesEl.textContent = `${data.remaining}/3`;
+    if (data.isAdmin !== undefined) {
+      isAdmin = data.isAdmin;
+      // Если лента уже отрендерена — перерисовываем, чтобы появились крестики
+      if (cachedPosts.length > 0) {
+        renderGallery(cachedPosts);
+      }
+    }
+  } catch (e) {
+    console.warn('loadMe failed:', e);
+  }
+}
+
+function updateCharCounter() {
+  const captionInput = document.getElementById('caption-input');
+  const charCount = document.getElementById('char-count');
+  if (captionInput && charCount) {
+    charCount.textContent = captionInput.value.length;
   }
 }
 
@@ -163,23 +187,6 @@ window.deletePost = async function (postId) {
     }
   });
 };
-
-async function loadMe() {
-  try {
-    const res = await fetch(`${API_BASE}/api/me`, {
-      headers: authHeaders(),
-    });
-    if (!res.ok) return;
-    const data = await res.json();
-    const likesEl = document.getElementById('likes-left');
-    if (likesEl) likesEl.textContent = `${data.remaining}/3`;
-    if (data.isAdmin !== undefined) {
-      isAdmin = data.isAdmin;
-    }
-  } catch (e) {
-    console.warn('loadMe failed:', e);
-  }
-}
 
 function openModal() {
   const modal = document.getElementById('create-modal');
