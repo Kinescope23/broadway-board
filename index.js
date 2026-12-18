@@ -271,10 +271,39 @@ app.get('/api/me', authMiddleware, async (req, res) => {
 });
 
 // ---------- Загрузка фото ----------
+import sharp from 'sharp';
+
 async function uploadPhotoToChannel(buffer, filename, mimetype) {
+  // Проверяем размеры и при необходимости уменьшаем
+  let processedBuffer = buffer;
+  try {
+    const metadata = await sharp(buffer).metadata();
+    const width = metadata.width || 0;
+    const height = metadata.height || 0;
+
+    // Лимиты Telegram: сумма width+height <= 10000, соотношение <= 20
+    const needsResize = (width + height > 10000) || (Math.max(width, height) / Math.min(width, height) > 20);
+
+    if (needsResize) {
+      console.log(`Resizing image ${width}x${height} to fit Telegram limits`);
+      processedBuffer = await sharp(buffer)
+        .resize({
+          width: 2000,
+          height: 2000,
+          fit: 'inside',      // сохраняет пропорции, вписывает в 2000x2000
+          withoutEnlargement: true,
+        })
+        .jpeg({ quality: 85 })
+        .toBuffer();
+    }
+  } catch (e) {
+    console.warn('Image metadata check failed, sending original:', e.message);
+    // Если sharp не смог обработать — отправляем как есть, Telegram сам вернёт ошибку
+  }
+
   const formData = new FormData();
   formData.append('chat_id', CHANNEL_ID);
-  formData.append('photo', new Blob([buffer], { type: mimetype }), filename);
+  formData.append('photo', new Blob([processedBuffer], { type: mimetype }), filename);
 
   const sendRes = await fetch(
     `https://api.telegram.org/bot${BOT_TOKEN}/sendPhoto`,
