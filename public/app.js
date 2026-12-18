@@ -6,8 +6,10 @@ const initDataRaw = tg.initData;
 const currentUser = tg.initDataUnsafe?.user || null;
 
 const API_BASE = window.location.origin;
+const MAX_CAPTION_LENGTH = 200;
 
 let selectedPhotoBlob = null;
+let isAdmin = false;
 
 function escapeHtml(text) {
   const div = document.createElement('div');
@@ -44,8 +46,21 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (publishBtn) publishBtn.addEventListener('click', publishPost);
 
   const captionInput = document.getElementById('caption-input');
-  if (captionInput) captionInput.addEventListener('input', updatePublishButton);
+  if (captionInput) {
+    captionInput.addEventListener('input', () => {
+      updatePublishButton();
+      updateCharCounter();
+    });
+  }
 });
+
+function updateCharCounter() {
+  const captionInput = document.getElementById('caption-input');
+  const charCount = document.getElementById('char-count');
+  if (captionInput && charCount) {
+    charCount.textContent = captionInput.value.length;
+  }
+}
 
 async function loadPosts() {
   const app = document.getElementById('app');
@@ -77,6 +92,7 @@ function renderGallery(posts) {
         .map(
           (post) => `
         <div class="poster-card" data-post-id="${post.id}">
+          ${isAdmin ? `<button class="delete-btn" onclick="deletePost(${post.id})" title="Удалить">×</button>` : ''}
           <div class="poster-image">
             <img src="${escapeHtml(post.photo_url)}" alt="Афиша" loading="lazy">
           </div>
@@ -124,6 +140,30 @@ window.likePost = async function (postId, btn) {
   }
 };
 
+window.deletePost = async function (postId) {
+  if (!isAdmin) return;
+
+  tg.showConfirm('Удалить эту афишу?', async (confirmed) => {
+    if (!confirmed) return;
+
+    try {
+      const res = await fetch(`${API_BASE}/api/posts/${postId}`, {
+        method: 'DELETE',
+        headers: authHeaders(),
+      });
+
+      if (res.ok) {
+        await loadPosts();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        tg.showAlert(err.error || 'Ошибка удаления');
+      }
+    } catch (e) {
+      tg.showAlert('Ошибка сети');
+    }
+  });
+};
+
 async function loadMe() {
   try {
     const res = await fetch(`${API_BASE}/api/me`, {
@@ -133,6 +173,9 @@ async function loadMe() {
     const data = await res.json();
     const likesEl = document.getElementById('likes-left');
     if (likesEl) likesEl.textContent = `${data.remaining}/3`;
+    if (data.isAdmin !== undefined) {
+      isAdmin = data.isAdmin;
+    }
   } catch (e) {
     console.warn('loadMe failed:', e);
   }
@@ -158,6 +201,7 @@ function closeModal() {
 
   selectedPhotoBlob = null;
   updatePublishButton();
+  updateCharCounter();
 }
 
 function updatePublishButton() {
@@ -165,12 +209,11 @@ function updatePublishButton() {
   const btn = document.getElementById('publish-btn');
   if (!captionInput || !btn) return;
   const caption = captionInput.value.trim();
-  btn.disabled = !(selectedPhotoBlob && caption.length > 0);
+  btn.disabled = !(selectedPhotoBlob && caption.length > 0 && caption.length <= MAX_CAPTION_LENGTH);
 }
 
 async function pickPhoto() {
   try {
-    // Проверяем, доступен ли openFilePicker
     if (typeof tg.openFilePicker === 'function') {
       const files = await tg.openFilePicker({
         allowMultiple: false,
@@ -186,7 +229,6 @@ async function pickPhoto() {
       return;
     }
 
-    // Резервный вариант: стандартный input type="file"
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = 'image/jpeg,image/png';
@@ -224,6 +266,11 @@ async function publishPost() {
   const caption = captionInput.value.trim();
   if (!selectedPhotoBlob || !caption) return;
 
+  if (caption.length > MAX_CAPTION_LENGTH) {
+    tg.showAlert(`Подпись слишком длинная (макс. ${MAX_CAPTION_LENGTH} символов)`);
+    return;
+  }
+
   const btn = document.getElementById('publish-btn');
   if (!btn) return;
   btn.disabled = true;
@@ -239,7 +286,10 @@ async function publishPost() {
       body: formData,
     });
 
-    if (!uploadRes.ok) throw new Error('Ошибка загрузки фото');
+    if (!uploadRes.ok) {
+      const err = await uploadRes.json().catch(() => ({}));
+      throw new Error(err.error || 'Ошибка загрузки фото');
+    }
     const { photo_url } = await uploadRes.json();
 
     const postRes = await fetch(`${API_BASE}/api/posts`, {

@@ -4,20 +4,13 @@ import { createHmac } from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import multer from 'multer';
-import { Readable } from 'stream';
-
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
-
-const BOT_TOKEN = process.env.BOT_TOKEN;
-const CHANNEL_ID = process.env.CHANNEL_ID; // например @my_broadway_channel
 
 const { Pool } = pg;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const app = express();
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '1mb' }));
 
-// ---------- Подключение к Neon ----------
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: { rejectUnauthorized: false },
@@ -25,7 +18,33 @@ const pool = new Pool({
   idleTimeoutMillis: 30000,
 });
 
-// ---------- Валидация initData (ручная, по алгоритму Telegram) ----------
+const BOT_TOKEN = process.env.BOT_TOKEN;
+const CHANNEL_ID = process.env.CHANNEL_ID;
+const MAX_CAPTION_LENGTH = 200;
+const MAX_FILE_SIZE = 10 * 1024 * 1024;
+const ALLOWED_MIME = ['image/jpeg', 'image/png', 'image/webp'];
+
+// Список админов: числовые Telegram ID через запятую
+// Пример: ADMIN_IDS=123456789,987654321
+// Если не задан — админов нет
+const ADMIN_IDS = (process.env.ADMIN_IDS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean)
+  .map((s) => Number(s))
+  .filter((n) => Number.isFinite(n));
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_FILE_SIZE },
+  fileFilter: (req, file, cb) => {
+    if (!ALLOWED_MIME.includes(file.mimetype)) {
+      return cb(new Error('Недопустимый тип файла. Разрешены JPG, PNG, WebP'));
+    }
+    cb(null, true);
+  },
+});
+
 function validateInitData(initData, botToken) {
   const params = new URLSearchParams(initData);
   const hash = params.get('hash');
@@ -56,7 +75,6 @@ function validateInitData(initData, botToken) {
   return JSON.parse(userParam);
 }
 
-// ---------- Middleware аутентификации ----------
 async function authMiddleware(req, res, next) {
   const authHeader = req.headers.authorization || '';
   const [authType, authData] = authHeader.split(' ');
@@ -66,18 +84,21 @@ async function authMiddleware(req, res, next) {
   }
 
   try {
-    const user = validateInitData(authData, process.env.BOT_TOKEN);
+    const user = validateInitData(authData, BOT_TOKEN);
     req.userId = user.id;
-    req.userName = user.first_name || 'Anonymous';
+    req.userName = (user.first_name || 'Anonymous').slice(0, 64);
+    req.isAdmin = ADMIN_IDS.includes(user.id);
     next();
   } catch (e) {
     return res.status(401).json({ error: e.message });
   }
 }
 
-// ---------- API ----------
+function sanitizeCaption(caption) {
+  if (typeof caption !== 'string') return '';
+  return caption.trim().slice(0, MAX_CAPTION_LENGTH);
+}
 
-// GET /api/posts — лента
 app.get('/api/posts', async (req, res) => {
   try {
     const { rows } = await pool.query(`
@@ -90,15 +111,19 @@ app.get('/api/posts', async (req, res) => {
     res.json(rows);
   } catch (e) {
     console.error('GET /api/posts error:', e);
-    res.status(500).json({ error: e.message });
+    res.status(500).json({ error: 'Ошибка базы данных' });
   }
 });
 
-// POST /api/posts — создать пост
 app.post('/api/posts', authMiddleware, async (req, res) => {
-  const { photo_url, caption } = req.body;
+  const photo_url = typeof req.body.photo_url === 'string' ? req.body.photo_url.trim() : '';
+  const caption = sanitizeCaption(req.body.caption);
+
   if (!photo_url || !caption) {
     return res.status(400).json({ error: 'photo_url и caption обязательны' });
+  }
+  if (caption.length > MAX_CAPTION_LENGTH) {
+    return res.status(400).json({ error: `Подпись слишком длинная (макс. ${MAX_CAPTION_LENGTH})` });
   }
 
   try {
@@ -109,14 +134,37 @@ app.post('/api/posts', authMiddleware, async (req, res) => {
     res.status(201).json(rows[0]);
   } catch (e) {
     console.error('POST /api/posts error:', e);
-    res.status(500).json({ error: e.message });
+    res.status(500).json({ error: 'Ошибка базы данных' });
   }
 });
 
-// POST /api/like — поставить лайк (максимум 3 на пользователя)
+app.delete('/api/posts/:id', authMiddleware, async (req, res) => {
+  if (!req.isAdmin) {
+    return res.status(403).json({ error: 'Только администратор может удалять посты' });
+  }
+
+  const postId = Number(req.params.id);
+  if (!Number.isInteger(postId) || postId <= 0) {
+    return res.status(400).json({ error: 'Некорректный ID поста' });
+  }
+
+  try {
+    const { rowCount } = await pool.query('DELETE FROM posts WHERE id = $1', [postId]);
+    if (rowCount === 0) {
+      return res.status(404).json({ error: 'Пост не найден' });
+    }
+    res.json({ ok: true });
+  } catch (e) {
+    console.error('DELETE /api/posts/:id error:', e);
+    res.status(500).json({ error: 'Ошибка базы данных' });
+  }
+});
+
 app.post('/api/like', authMiddleware, async (req, res) => {
-  const { postId } = req.body;
-  if (!postId) return res.status(400).json({ error: 'postId обязателен' });
+  const postId = Number(req.body.postId);
+  if (!Number.isInteger(postId) || postId <= 0) {
+    return res.status(400).json({ error: 'Некорректный postId' });
+  }
 
   try {
     const { rows: countRows } = await pool.query(
@@ -125,6 +173,11 @@ app.post('/api/like', authMiddleware, async (req, res) => {
     );
     if (countRows[0].count >= 3) {
       return res.status(403).json({ error: 'Лимит лайков исчерпан (макс. 3)' });
+    }
+
+    const { rows: postRows } = await pool.query('SELECT id FROM posts WHERE id = $1', [postId]);
+    if (postRows.length === 0) {
+      return res.status(404).json({ error: 'Пост не найден' });
     }
 
     await pool.query(
@@ -137,32 +190,31 @@ app.post('/api/like', authMiddleware, async (req, res) => {
       return res.status(409).json({ error: 'Вы уже лайкали этот пост' });
     }
     console.error('POST /api/like error:', e);
-    res.status(500).json({ error: e.message });
+    res.status(500).json({ error: 'Ошибка базы данных' });
   }
 });
 
-// GET /api/me — сколько лайков потратил пользователь
 app.get('/api/me', authMiddleware, async (req, res) => {
   try {
     const { rows } = await pool.query(
       'SELECT COUNT(*)::int AS used FROM likes WHERE voter_id = $1',
       [req.userId]
     );
-    res.json({ used: rows[0].used, remaining: 3 - rows[0].used });
+    res.json({
+      used: rows[0].used,
+      remaining: Math.max(0, 3 - rows[0].used),
+      isAdmin: req.isAdmin,
+    });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    console.error('GET /api/me error:', e);
+    res.status(500).json({ error: 'Ошибка базы данных' });
   }
 });
 
-// Health check для Render
-app.get('/healthz', (req, res) => res.send('ok'));
-
-// ---------- Загрузка фото в Telegram-канал ----------
-async function uploadPhotoToChannel(buffer, filename) {
-  // 1. Отправляем фото в канал через sendPhoto
+async function uploadPhotoToChannel(buffer, filename, mimetype) {
   const formData = new FormData();
   formData.append('chat_id', CHANNEL_ID);
-  formData.append('photo', new Blob([buffer], { type: 'image/jpeg' }), filename);
+  formData.append('photo', new Blob([buffer], { type: mimetype }), filename);
 
   const sendRes = await fetch(
     `https://api.telegram.org/bot${BOT_TOKEN}/sendPhoto`,
@@ -174,12 +226,10 @@ async function uploadPhotoToChannel(buffer, filename) {
     throw new Error(`sendPhoto failed: ${sendData.description}`);
   }
 
-  // 2. Извлекаем file_id фото наибольшего размера
   const photos = sendData.result.photo;
   const largest = photos[photos.length - 1];
   const fileId = largest.file_id;
 
-  // 3. Получаем file_path через getFile
   const fileRes = await fetch(
     `https://api.telegram.org/bot${BOT_TOKEN}/getFile?file_id=${fileId}`
   );
@@ -189,36 +239,50 @@ async function uploadPhotoToChannel(buffer, filename) {
   }
 
   const filePath = fileData.result.file_path;
-
-  // 4. Собираем прямой URL
   return `https://api.telegram.org/file/bot${BOT_TOKEN}/${filePath}`;
 }
 
-// POST /api/upload — загрузка фото в Telegram-канал
 app.post('/api/upload', authMiddleware, upload.single('photo'), async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ error: 'Файл не передан' });
   }
 
   try {
-    const photoUrl = await uploadPhotoToChannel(req.file.buffer, req.file.originalname || 'photo.jpg');
+    const photoUrl = await uploadPhotoToChannel(
+      req.file.buffer,
+      req.file.originalname || 'photo.jpg',
+      req.file.mimetype
+    );
     res.json({ photo_url: photoUrl });
   } catch (e) {
     console.error('Upload error:', e);
-    res.status(500).json({ error: e.message });
+    res.status(500).json({ error: 'Ошибка загрузки фото' });
   }
 });
 
-// ---------- Статика (фронтенд) ----------
+app.get('/healthz', (req, res) => res.send('ok'));
+
 app.use(express.static(path.join(__dirname, 'public')));
 
-// SPA fallback
 app.get('/{*splat}', (req, res) => {
   if (req.path.startsWith('/api/')) return res.status(404).json({ error: 'Not found' });
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-// ---------- Запуск ----------
+app.use((err, req, res, next) => {
+  if (err instanceof multer.MulterError) {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json({ error: 'Файл слишком большой (макс. 10 МБ)' });
+    }
+    return res.status(400).json({ error: err.message });
+  }
+  if (err) {
+    console.error('Unhandled error:', err);
+    return res.status(500).json({ error: 'Внутренняя ошибка сервера' });
+  }
+  next();
+});
+
 const PORT = process.env.PORT || 10000;
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`Server running on port ${PORT}`);

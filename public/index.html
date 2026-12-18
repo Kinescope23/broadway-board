@@ -24,8 +24,10 @@
     <div class="modal-content">
       <h2>Новая афиша</h2>
       <button id="pick-photo-btn" class="btn-primary">Выбрать фото</button>
+      <p class="photo-hint">Подойдёт вертикальное (3:4) или горизонтальное фото, JPG/PNG до 10 МБ</p>
       <div id="photo-preview" class="photo-preview hidden"></div>
       <textarea id="caption-input" placeholder="Какое достижение вы отмечаете?" maxlength="200"></textarea>
+      <div class="char-counter"><span id="char-count">0</span>/200</div>
       <div class="modal-actions">
         <button id="cancel-btn" class="btn-secondary">Отмена</button>
         <button id="publish-btn" class="btn-primary" disabled>Опубликовать</button>
