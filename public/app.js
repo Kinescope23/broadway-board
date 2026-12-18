@@ -23,20 +23,33 @@ function authHeaders(extra = {}) {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
-  const modal = document.getElementById('create-modal');
-  if (modal) modal.classList.add('hidden');
-
+  // 1. Всегда скрываем модалки
+  const createModal = document.getElementById('create-modal');
+  if (createModal) createModal.classList.add('hidden');
   const bansModal = document.getElementById('bans-modal');
   if (bansModal) bansModal.classList.add('hidden');
 
+  // 2. Имя пользователя
   const userNameEl = document.getElementById('user-name');
-  if (userNameEl) {
-    userNameEl.textContent = currentUser?.first_name || '';
+  if (userNameEl) userNameEl.textContent = currentUser?.first_name || '';
+
+  // 3. Вешаем обработчики СРАЗУ, до любых сетевых запросов
+  bindHandlers();
+
+  // 4. Загружаем данные с защитой от падения
+  try {
+    await loadMe();
+  } catch (e) {
+    console.warn('loadMe failed at startup:', e);
   }
+  try {
+    await loadPosts();
+  } catch (e) {
+    console.warn('loadPosts failed at startup:', e);
+  }
+});
 
-  await loadMe();
-  await loadPosts();
-
+function bindHandlers() {
   const openBtn = document.getElementById('open-create-btn');
   if (openBtn) openBtn.addEventListener('click', openModal);
 
@@ -62,7 +75,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const bansCloseBtn = document.getElementById('bans-close-btn');
   if (bansCloseBtn) bansCloseBtn.addEventListener('click', closeBansModal);
-});
+}
 
 function updateCharCounter() {
   const captionInput = document.getElementById('caption-input');
@@ -72,6 +85,15 @@ function updateCharCounter() {
   }
 }
 
+function showBannedScreen() {
+  const app = document.getElementById('app');
+  if (app) {
+    app.innerHTML = `<div class="empty">Вы забанены и не можете пользоваться приложением.</div>`;
+  }
+  const fab = document.getElementById('open-create-btn');
+  if (fab) fab.style.display = 'none';
+}
+
 async function loadPosts() {
   const app = document.getElementById('app');
   if (!app) return;
@@ -79,6 +101,10 @@ async function loadPosts() {
     const res = await fetch(`${API_BASE}/api/posts`, {
       headers: authHeaders(),
     });
+    if (res.status === 403) {
+      showBannedScreen();
+      return;
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     cachedPosts = await res.json();
     renderGallery(cachedPosts);
@@ -91,7 +117,7 @@ async function loadPosts() {
 function renderGallery(posts) {
   const app = document.getElementById('app');
   if (!app) return;
-  if (!posts.length) {
+  if (!posts || !posts.length) {
     app.innerHTML = `<div class="empty">Пока нет афиш. Станьте первым!</div>`;
     return;
   }
@@ -140,6 +166,9 @@ window.likePost = async function (postId, btn) {
       const countEl = btn.querySelector('.like-count');
       if (countEl) countEl.textContent = parseInt(countEl.textContent, 10) + 1;
       await loadMe();
+    } else if (res.status === 403) {
+      tg.showAlert('Вы забанены');
+      await loadPosts();
     } else {
       const err = await res.json().catch(() => ({}));
       tg.showAlert(err.error || 'Ошибка');
@@ -190,6 +219,10 @@ window.banUser = async function (userId) {
 
       if (res.ok) {
         await loadPosts();
+        const bansModal = document.getElementById('bans-modal');
+        if (bansModal && !bansModal.classList.contains('hidden')) {
+          await loadBans();
+        }
       } else {
         const err = await res.json().catch(() => ({}));
         tg.showAlert(err.error || 'Ошибка бана');
@@ -205,6 +238,10 @@ async function loadMe() {
     const res = await fetch(`${API_BASE}/api/me`, {
       headers: authHeaders(),
     });
+    if (res.status === 403) {
+      showBannedScreen();
+      return;
+    }
     if (!res.ok) return;
     const data = await res.json();
     const likesEl = document.getElementById('likes-left');
@@ -411,4 +448,17 @@ window.unbanUser = async function (userId) {
   try {
     const res = await fetch(`${API_BASE}/api/admin/unban`, {
       method: 'POST',
-      headers: authHeaders
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ userId }),
+    });
+
+    if (res.ok) {
+      await loadBans();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      tg.showAlert(err.error || 'Ошибка разбана');
+    }
+  } catch (e) {
+    tg.showAlert('Ошибка сети');
+  }
+};
