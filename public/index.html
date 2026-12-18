@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
   <title>КинЭкспо 2026</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <link rel="stylesheet" href="style.css">
@@ -28,7 +28,7 @@
       <button id="pick-photo-btn" class="btn-primary">Выбрать фото</button>
       <p class="photo-hint">Подойдёт вертикальное (3:4) или горизонтальное фото, JPG/PNG до 10 МБ</p>
       <div id="photo-preview" class="photo-preview hidden"></div>
-      <textarea id="caption-input" placeholder="Какое достижение вы отмечаете?" maxlength="200"></textarea>
+      <textarea id="caption-input" placeholder="Какое достижение вы отмечаете?" maxlength="200" enterkeyhint="done" inputmode="text" autocomplete="off"></textarea>
       <div class="char-counter"><span id="char-count">0</span>/200</div>
       <div class="modal-actions">
         <button id="cancel-btn" class="btn-secondary">Отмена</button>

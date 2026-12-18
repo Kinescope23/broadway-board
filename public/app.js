@@ -1,6 +1,29 @@
 const tg = window.Telegram.WebApp;
 tg.ready();
 tg.expand();
+tg.isVerticalSwipesEnabled && (tg.isVerticalSwipesEnabled = false);
+
+// Подгонка под visualViewport (iOS клавиатура)
+if (window.visualViewport) {
+  const vv = window.visualViewport;
+  const onResize = () => {
+    document.documentElement.style.setProperty('--vh', `${vv.height}px`);
+  };
+  vv.addEventListener('resize', onResize);
+  vv.addEventListener('scroll', onResize);
+  onResize();
+}
+
+// Закрытие клавиатуры по тапу на фон модалки
+document.addEventListener('click', (e) => {
+  const modal = document.getElementById('create-modal');
+  if (!modal || modal.classList.contains('hidden')) return;
+  if (e.target === modal) {
+    document.activeElement?.blur?.();
+    // если хотите, чтобы тап по фону ещё и закрывал модалку — раскомментируйте:
+    // closeModal();
+  }
+});
 
 const initDataRaw = tg.initData;
 const currentUser = tg.initDataUnsafe?.user || null;
@@ -194,6 +217,7 @@ window.deletePost = async function (postId) {
 
       if (res.ok) {
         await loadPosts();
+        await loadMe();
       } else {
         const err = await res.json().catch(() => ({}));
         tg.showAlert(err.error || 'Ошибка удаления');
@@ -219,6 +243,7 @@ window.banUser = async function (userId) {
 
       if (res.ok) {
         await loadPosts();
+        await loadMe();
         const bansModal = document.getElementById('bans-modal');
         if (bansModal && !bansModal.classList.contains('hidden')) {
           await loadBans();
@@ -262,9 +287,13 @@ async function loadMe() {
 function openModal() {
   const modal = document.getElementById('create-modal');
   if (modal) modal.classList.remove('hidden');
+  // Прокручиваем модалку вверх, чтобы поле было видно
+  const content = modal?.querySelector('.modal-content');
+  if (content) content.scrollTop = 0;
 }
 
 function closeModal() {
+  document.activeElement?.blur?.();
   const modal = document.getElementById('create-modal');
   if (modal) modal.classList.add('hidden');
 

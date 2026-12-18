@@ -161,6 +161,7 @@ app.delete('/api/posts/:id', authMiddleware, async (req, res) => {
   }
 
   try {
+    await pool.query('DELETE FROM likes WHERE post_id = $1', [postId]);
     const { rowCount } = await pool.query('DELETE FROM posts WHERE id = $1', [postId]);
     if (rowCount === 0) {
       return res.status(404).json({ error: 'Пост не найден' });
