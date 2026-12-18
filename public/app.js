@@ -20,19 +20,36 @@ function authHeaders(extra = {}) {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
-  document.getElementById('user-name').textContent = currentUser?.first_name || '';
+  const modal = document.getElementById('create-modal');
+  if (modal) modal.classList.add('hidden');
+
+  const userNameEl = document.getElementById('user-name');
+  if (userNameEl) {
+    userNameEl.textContent = currentUser?.first_name || '';
+  }
+
   await loadPosts();
   await loadMe();
 
-  document.getElementById('open-create-btn').addEventListener('click', openModal);
-  document.getElementById('cancel-btn').addEventListener('click', closeModal);
-  document.getElementById('pick-photo-btn').addEventListener('click', pickPhoto);
-  document.getElementById('publish-btn').addEventListener('click', publishPost);
-  document.getElementById('caption-input').addEventListener('input', updatePublishButton);
+  const openBtn = document.getElementById('open-create-btn');
+  if (openBtn) openBtn.addEventListener('click', openModal);
+
+  const cancelBtn = document.getElementById('cancel-btn');
+  if (cancelBtn) cancelBtn.addEventListener('click', closeModal);
+
+  const pickBtn = document.getElementById('pick-photo-btn');
+  if (pickBtn) pickBtn.addEventListener('click', pickPhoto);
+
+  const publishBtn = document.getElementById('publish-btn');
+  if (publishBtn) publishBtn.addEventListener('click', publishPost);
+
+  const captionInput = document.getElementById('caption-input');
+  if (captionInput) captionInput.addEventListener('input', updatePublishButton);
 });
 
 async function loadPosts() {
   const app = document.getElementById('app');
+  if (!app) return;
   try {
     const res = await fetch(`${API_BASE}/api/posts`, {
       headers: authHeaders(),
@@ -48,6 +65,7 @@ async function loadPosts() {
 
 function renderGallery(posts) {
   const app = document.getElementById('app');
+  if (!app) return;
   if (!posts.length) {
     app.innerHTML = `<div class="empty">Пока нет афиш. Станьте первым!</div>`;
     return;
@@ -80,7 +98,7 @@ function renderGallery(posts) {
 }
 
 window.likePost = async function (postId, btn) {
-  if (btn.disabled) return;
+  if (!btn || btn.disabled) return;
   btn.disabled = true;
 
   try {
@@ -93,10 +111,10 @@ window.likePost = async function (postId, btn) {
     if (res.ok) {
       btn.classList.add('liked');
       const countEl = btn.querySelector('.like-count');
-      countEl.textContent = parseInt(countEl.textContent, 10) + 1;
+      if (countEl) countEl.textContent = parseInt(countEl.textContent, 10) + 1;
       await loadMe();
     } else {
-      const err = await res.json();
+      const err = await res.json().catch(() => ({}));
       tg.showAlert(err.error || 'Ошибка');
     }
   } catch (e) {
@@ -113,28 +131,40 @@ async function loadMe() {
     });
     if (!res.ok) return;
     const data = await res.json();
-    document.getElementById('likes-left').textContent = `${data.remaining}/3`;
+    const likesEl = document.getElementById('likes-left');
+    if (likesEl) likesEl.textContent = `${data.remaining}/3`;
   } catch (e) {
     console.warn('loadMe failed:', e);
   }
 }
 
 function openModal() {
-  document.getElementById('create-modal').classList.remove('hidden');
+  const modal = document.getElementById('create-modal');
+  if (modal) modal.classList.remove('hidden');
 }
 
 function closeModal() {
-  document.getElementById('create-modal').classList.add('hidden');
-  document.getElementById('caption-input').value = '';
-  document.getElementById('photo-preview').classList.add('hidden');
-  document.getElementById('photo-preview').innerHTML = '';
+  const modal = document.getElementById('create-modal');
+  if (modal) modal.classList.add('hidden');
+
+  const captionInput = document.getElementById('caption-input');
+  if (captionInput) captionInput.value = '';
+
+  const preview = document.getElementById('photo-preview');
+  if (preview) {
+    preview.classList.add('hidden');
+    preview.innerHTML = '';
+  }
+
   selectedPhotoBlob = null;
   updatePublishButton();
 }
 
 function updatePublishButton() {
-  const caption = document.getElementById('caption-input').value.trim();
+  const captionInput = document.getElementById('caption-input');
   const btn = document.getElementById('publish-btn');
+  if (!captionInput || !btn) return;
+  const caption = captionInput.value.trim();
   btn.disabled = !(selectedPhotoBlob && caption.length > 0);
 }
 
@@ -152,8 +182,10 @@ async function pickPhoto() {
 
     const url = URL.createObjectURL(selectedPhotoBlob);
     const preview = document.getElementById('photo-preview');
-    preview.innerHTML = `<img src="${url}" alt="Превью">`;
-    preview.classList.remove('hidden');
+    if (preview) {
+      preview.innerHTML = `<img src="${url}" alt="Превью">`;
+      preview.classList.remove('hidden');
+    }
 
     updatePublishButton();
   } catch (e) {
@@ -163,10 +195,13 @@ async function pickPhoto() {
 }
 
 async function publishPost() {
-  const caption = document.getElementById('caption-input').value.trim();
+  const captionInput = document.getElementById('caption-input');
+  if (!captionInput) return;
+  const caption = captionInput.value.trim();
   if (!selectedPhotoBlob || !caption) return;
 
   const btn = document.getElementById('publish-btn');
+  if (!btn) return;
   btn.disabled = true;
   btn.textContent = 'Публикация...';
 
@@ -190,7 +225,7 @@ async function publishPost() {
     });
 
     if (!postRes.ok) {
-      const err = await postRes.json();
+      const err = await postRes.json().catch(() => ({}));
       throw new Error(err.error || 'Ошибка создания поста');
     }
 
