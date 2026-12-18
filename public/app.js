@@ -1,240 +1,207 @@
-// ============================================================
-// Инициализация Telegram WebApp
-// ============================================================
 const tg = window.Telegram.WebApp;
 tg.ready();
 tg.expand();
 
 const initDataRaw = tg.initData;
-const tgUser = tg.initDataUnsafe?.user;
+const currentUser = tg.initDataUnsafe?.user || null;
 
-// URL вашего бэкенда на Render (замените на свой)
-const API_BASE = 'https://ваш-сервис.onrender.com';
+const API_BASE = window.location.origin;
 
-// ============================================================
-// Состояние
-// ============================================================
-let pendingPhotoBlob = null;
-let pendingPhotoName = '';
+let selectedPhotoBlob = null;
 
-// ============================================================
-// Утилиты
-// ============================================================
 function escapeHtml(text) {
   const div = document.createElement('div');
-  div.textContent = text ?? '';
+  div.textContent = text;
   return div.innerHTML;
 }
 
-function showAlert(message) {
-  if (tg.showAlert) {
-    tg.showAlert(message);
-  } else {
-    alert(message);
-  }
+function authHeaders(extra = {}) {
+  return { Authorization: `tma ${initDataRaw}`, ...extra };
 }
 
-// ============================================================
-// Загрузка ленты
-// ============================================================
-async function loadPosts() {
-  const loadingEl = document.getElementById('loading');
-  const galleryEl = document.getElementById('gallery');
+document.addEventListener('DOMContentLoaded', async () => {
+  document.getElementById('user-name').textContent = currentUser?.first_name || '';
+  await loadPosts();
+  await loadMe();
 
+  document.getElementById('open-create-btn').addEventListener('click', openModal);
+  document.getElementById('cancel-btn').addEventListener('click', closeModal);
+  document.getElementById('pick-photo-btn').addEventListener('click', pickPhoto);
+  document.getElementById('publish-btn').addEventListener('click', publishPost);
+  document.getElementById('caption-input').addEventListener('input', updatePublishButton);
+});
+
+async function loadPosts() {
+  const app = document.getElementById('app');
   try {
     const res = await fetch(`${API_BASE}/api/posts`, {
-      headers: { 'Authorization': `tma ${initDataRaw}` }
+      headers: authHeaders(),
     });
-
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const posts = await res.json();
-
-    loadingEl.style.display = 'none';
-
-    if (posts.length === 0) {
-      galleryEl.innerHTML = '<div class="loading">Пока нет афиш. Будьте первым!</div>';
-      return;
-    }
-
     renderGallery(posts);
   } catch (e) {
-    console.error(e);
-    loadingEl.textContent = 'Не удалось загрузить ленту';
+    console.error('loadPosts failed:', e);
+    app.innerHTML = `<div class="empty">Не удалось загрузить ленту.<br>Попробуйте позже.</div>`;
   }
 }
 
-// ============================================================
-// Рендер галереи
-// ============================================================
 function renderGallery(posts) {
-  const galleryEl = document.getElementById('gallery');
+  const app = document.getElementById('app');
+  if (!posts.length) {
+    app.innerHTML = `<div class="empty">Пока нет афиш. Станьте первым!</div>`;
+    return;
+  }
 
-  galleryEl.innerHTML = posts.map(post => `
-    <div class="poster-card" data-post-id="${post.id}">
-      <div class="poster-image">
-        <img src="${escapeHtml(post.photo_url)}" alt="Афиша" loading="lazy">
-      </div>
-      <div class="poster-plaque">
-        <p class="poster-caption">${escapeHtml(post.caption)}</p>
-        <div class="poster-footer">
-          <span class="poster-author">${escapeHtml(post.user_name)}</span>
-          <button class="like-btn" data-post-id="${post.id}">
-            ❤️ <span class="like-count">${post.likes_count}</span>
-          </button>
+  app.innerHTML = `
+    <div class="gallery">
+      ${posts
+        .map(
+          (post) => `
+        <div class="poster-card" data-post-id="${post.id}">
+          <div class="poster-image">
+            <img src="${escapeHtml(post.photo_url)}" alt="Афиша" loading="lazy">
+          </div>
+          <div class="poster-plaque">
+            <p class="poster-caption">${escapeHtml(post.caption)}</p>
+            <div class="poster-footer">
+              <span class="poster-author">${escapeHtml(post.user_name)}</span>
+              <button class="like-btn" onclick="likePost(${post.id}, this)">
+                <span class="like-count">${post.likes_count}</span>
+              </button>
+            </div>
+          </div>
         </div>
-      </div>
+      `
+        )
+        .join('')}
     </div>
-  `).join('');
-
-  // Вешаем обработчики на кнопки лайков
-  galleryEl.querySelectorAll('.like-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const postId = parseInt(btn.dataset.postId, 10);
-      likePost(postId, btn);
-    });
-  });
+  `;
 }
 
-// ============================================================
-// Лайк
-// ============================================================
-async function likePost(postId, btn) {
+window.likePost = async function (postId, btn) {
+  if (btn.disabled) return;
   btn.disabled = true;
 
   try {
     const res = await fetch(`${API_BASE}/api/like`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `tma ${initDataRaw}`
-      },
-      body: JSON.stringify({ postId })
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ postId }),
     });
 
     if (res.ok) {
-      // Обновляем счётчик локально, без полной перезагрузки
+      btn.classList.add('liked');
       const countEl = btn.querySelector('.like-count');
       countEl.textContent = parseInt(countEl.textContent, 10) + 1;
-      btn.classList.add('liked');
+      await loadMe();
     } else {
       const err = await res.json();
-      showAlert(err.error || 'Ошибка');
-      btn.disabled = false;
+      tg.showAlert(err.error || 'Ошибка');
     }
   } catch (e) {
-    console.error(e);
-    showAlert('Ошибка сети');
+    tg.showAlert('Ошибка сети');
+  } finally {
     btn.disabled = false;
+  }
+};
+
+async function loadMe() {
+  try {
+    const res = await fetch(`${API_BASE}/api/me`, {
+      headers: authHeaders(),
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    document.getElementById('likes-left').textContent = `${data.remaining}/3`;
+  } catch (e) {
+    console.warn('loadMe failed:', e);
   }
 }
 
-// ============================================================
-// Модальное окно: открытие/закрытие
-// ============================================================
-const modal = document.getElementById('modal');
-const btnNewPost = document.getElementById('btn-new-post');
-const btnCancel = document.getElementById('btn-cancel');
-const btnSubmit = document.getElementById('btn-submit');
-const btnPickPhoto = document.getElementById('btn-pick-photo');
-const photoNameEl = document.getElementById('photo-name');
-const captionInput = document.getElementById('caption-input');
-
-btnNewPost.addEventListener('click', () => {
-  modal.classList.remove('hidden');
-});
-
-btnCancel.addEventListener('click', () => {
-  modal.classList.add('hidden');
-  resetForm();
-});
-
-function resetForm() {
-  pendingPhotoBlob = null;
-  pendingPhotoName = '';
-  photoNameEl.textContent = '';
-  captionInput.value = '';
-  btnSubmit.disabled = false;
+function openModal() {
+  document.getElementById('create-modal').classList.remove('hidden');
 }
 
-// ============================================================
-// Выбор фото через Telegram API
-// ============================================================
-btnPickPhoto.addEventListener('click', async () => {
-  try {
-    // Запрашиваем доступ к файлам (нужно для openFilePicker)
-    const granted = await tg.requestWriteAccess();
-    if (!granted) {
-      showAlert('Нужно разрешить доступ к файлам');
-      return;
-    }
+function closeModal() {
+  document.getElementById('create-modal').classList.add('hidden');
+  document.getElementById('caption-input').value = '';
+  document.getElementById('photo-preview').classList.add('hidden');
+  document.getElementById('photo-preview').innerHTML = '';
+  selectedPhotoBlob = null;
+  updatePublishButton();
+}
 
+function updatePublishButton() {
+  const caption = document.getElementById('caption-input').value.trim();
+  const btn = document.getElementById('publish-btn');
+  btn.disabled = !(selectedPhotoBlob && caption.length > 0);
+}
+
+async function pickPhoto() {
+  try {
     const files = await tg.openFilePicker({
       allowMultiple: false,
-      accept: ['image/jpeg', 'image/png', 'image/webp']
+      accept: ['image/jpeg', 'image/png'],
     });
 
     if (!files || files.length === 0) return;
 
-    const file = files[0];
-    pendingPhotoBlob = await file.getBlob();
-    pendingPhotoName = file.name || 'photo.jpg';
-    photoNameEl.textContent = pendingPhotoName;
+    const selectedFile = files[0];
+    selectedPhotoBlob = await selectedFile.getBlob();
+
+    const url = URL.createObjectURL(selectedPhotoBlob);
+    const preview = document.getElementById('photo-preview');
+    preview.innerHTML = `<img src="${url}" alt="Превью">`;
+    preview.classList.remove('hidden');
+
+    updatePublishButton();
   } catch (e) {
-    console.error(e);
-    showAlert('Не удалось выбрать фото');
+    console.error('pickPhoto failed:', e);
+    tg.showAlert('Не удалось выбрать фото');
   }
-});
+}
 
-// ============================================================
-// Отправка поста
-// ============================================================
-btnSubmit.addEventListener('click', async () => {
-  const caption = captionInput.value.trim();
+async function publishPost() {
+  const caption = document.getElementById('caption-input').value.trim();
+  if (!selectedPhotoBlob || !caption) return;
 
-  if (!pendingPhotoBlob) {
-    showAlert('Выберите фотографию');
-    return;
-  }
-  if (!caption) {
-    showAlert('Введите подпись');
-    return;
-  }
-
-  btnSubmit.disabled = true;
-  btnSubmit.textContent = 'Публикация…';
+  const btn = document.getElementById('publish-btn');
+  btn.disabled = true;
+  btn.textContent = 'Публикация...';
 
   try {
     const formData = new FormData();
-    formData.append('photo', pendingPhotoBlob, pendingPhotoName);
-    formData.append('caption', caption);
-    formData.append('userName', tgUser?.first_name || 'Anonymous');
+    formData.append('photo', selectedPhotoBlob, 'photo.jpg');
 
-    const res = await fetch(`${API_BASE}/api/posts`, {
+    const uploadRes = await fetch(`${API_BASE}/api/upload`, {
       method: 'POST',
-      headers: {
-        'Authorization': `tma ${initDataRaw}`
-        // Content-Type НЕ указываем — fetch сам поставит boundary
-      },
-      body: formData
+      headers: authHeaders(),
+      body: formData,
     });
 
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || `HTTP ${res.status}`);
+    if (!uploadRes.ok) throw new Error('Ошибка загрузки фото');
+    const { photo_url } = await uploadRes.json();
+
+    const postRes = await fetch(`${API_BASE}/api/posts`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ photo_url, caption }),
+    });
+
+    if (!postRes.ok) {
+      const err = await postRes.json();
+      throw new Error(err.error || 'Ошибка создания поста');
     }
 
-    modal.classList.add('hidden');
-    resetForm();
+    closeModal();
     await loadPosts();
+    tg.showAlert('Афиша опубликована');
   } catch (e) {
-    console.error(e);
-    showAlert(e.message || 'Ошибка публикации');
-    btnSubmit.disabled = false;
-    btnSubmit.textContent = 'Опубликовать';
+    console.error('publishPost failed:', e);
+    tg.showAlert(e.message || 'Ошибка публикации');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Опубликовать';
   }
-});
-
-// ============================================================
-// Старт
-// ============================================================
-loadPosts();
+}
