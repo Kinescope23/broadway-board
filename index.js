@@ -24,9 +24,6 @@ const MAX_CAPTION_LENGTH = 200;
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const ALLOWED_MIME = ['image/jpeg', 'image/png', 'image/webp'];
 
-// Список админов: числовые Telegram ID через запятую
-// Пример: ADMIN_IDS=123456789,987654321
-// Если не задан — админов нет
 const ADMIN_IDS = (process.env.ADMIN_IDS || '')
   .split(',')
   .map((s) => s.trim())
@@ -88,6 +85,18 @@ async function authMiddleware(req, res, next) {
     req.userId = user.id;
     req.userName = (user.first_name || 'Anonymous').slice(0, 64);
     req.isAdmin = ADMIN_IDS.includes(user.id);
+
+    // Проверка бана (админов не баним)
+    if (!req.isAdmin) {
+      const { rows } = await pool.query(
+        'SELECT user_id FROM banned_users WHERE user_id = $1',
+        [req.userId]
+      );
+      if (rows.length > 0) {
+        return res.status(403).json({ error: 'Вы забанены и не можете пользоваться приложением' });
+      }
+    }
+
     next();
   } catch (e) {
     return res.status(401).json({ error: e.message });
@@ -99,12 +108,14 @@ function sanitizeCaption(caption) {
   return caption.trim().slice(0, MAX_CAPTION_LENGTH);
 }
 
+// ---------- Лента ----------
 app.get('/api/posts', async (req, res) => {
   try {
     const { rows } = await pool.query(`
       SELECT p.*, COUNT(l.id)::int AS likes_count
       FROM posts p
       LEFT JOIN likes l ON p.id = l.post_id
+      WHERE p.user_id NOT IN (SELECT user_id FROM banned_users)
       GROUP BY p.id
       ORDER BY p.created_at DESC
     `);
@@ -138,6 +149,7 @@ app.post('/api/posts', authMiddleware, async (req, res) => {
   }
 });
 
+// ---------- Удаление поста админом ----------
 app.delete('/api/posts/:id', authMiddleware, async (req, res) => {
   if (!req.isAdmin) {
     return res.status(403).json({ error: 'Только администратор может удалять посты' });
@@ -160,6 +172,7 @@ app.delete('/api/posts/:id', authMiddleware, async (req, res) => {
   }
 });
 
+// ---------- Лайки ----------
 app.post('/api/like', authMiddleware, async (req, res) => {
   const postId = Number(req.body.postId);
   if (!Number.isInteger(postId) || postId <= 0) {
@@ -194,6 +207,7 @@ app.post('/api/like', authMiddleware, async (req, res) => {
   }
 });
 
+// ---------- Профиль ----------
 app.get('/api/me', authMiddleware, async (req, res) => {
   try {
     const { rows } = await pool.query(
@@ -211,6 +225,7 @@ app.get('/api/me', authMiddleware, async (req, res) => {
   }
 });
 
+// ---------- Загрузка фото ----------
 async function uploadPhotoToChannel(buffer, filename, mimetype) {
   const formData = new FormData();
   formData.append('chat_id', CHANNEL_ID);
@@ -260,6 +275,93 @@ app.post('/api/upload', authMiddleware, upload.single('photo'), async (req, res)
   }
 });
 
+// ---------- Админские эндпоинты ----------
+
+// Забанить пользователя (по user_id). Удаляет все его посты и лайки.
+app.post('/api/admin/ban', authMiddleware, async (req, res) => {
+  if (!req.isAdmin) {
+    return res.status(403).json({ error: 'Только администратор может банить' });
+  }
+
+  const userId = Number(req.body.userId);
+  if (!Number.isInteger(userId) || userId <= 0) {
+    return res.status(400).json({ error: 'Некорректный userId' });
+  }
+  if (ADMIN_IDS.includes(userId)) {
+    return res.status(400).json({ error: 'Нельзя забанить администратора' });
+  }
+
+  try {
+    // Находим имя (из последнего поста), если есть
+    const { rows: userRows } = await pool.query(
+      'SELECT user_name FROM posts WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1',
+      [userId]
+    );
+    const userName = userRows[0]?.user_name || 'Unknown';
+
+    // Удаляем все посты пользователя (лайки уйдут каскадом)
+    const { rowCount } = await pool.query('DELETE FROM posts WHERE user_id = $1', [userId]);
+
+    // Удаляем лайки, которые этот пользователь ставил другим
+    await pool.query('DELETE FROM likes WHERE voter_id = $1', [userId]);
+
+    // Добавляем в бан
+    await pool.query(
+      'INSERT INTO banned_users (user_id, user_name) VALUES ($1, $2) ON CONFLICT (user_id) DO NOTHING',
+      [userId, userName]
+    );
+
+    res.json({ ok: true, deletedPosts: rowCount });
+  } catch (e) {
+    console.error('POST /api/admin/ban error:', e);
+    res.status(500).json({ error: 'Ошибка базы данных' });
+  }
+});
+
+// Разбанить пользователя
+app.post('/api/admin/unban', authMiddleware, async (req, res) => {
+  if (!req.isAdmin) {
+    return res.status(403).json({ error: 'Только администратор может разбанить' });
+  }
+
+  const userId = Number(req.body.userId);
+  if (!Number.isInteger(userId) || userId <= 0) {
+    return res.status(400).json({ error: 'Некорректный userId' });
+  }
+
+  try {
+    const { rowCount } = await pool.query(
+      'DELETE FROM banned_users WHERE user_id = $1',
+      [userId]
+    );
+    if (rowCount === 0) {
+      return res.status(404).json({ error: 'Пользователь не в бане' });
+    }
+    res.json({ ok: true });
+  } catch (e) {
+    console.error('POST /api/admin/unban error:', e);
+    res.status(500).json({ error: 'Ошибка базы данных' });
+  }
+});
+
+// Список забаненных
+app.get('/api/admin/bans', authMiddleware, async (req, res) => {
+  if (!req.isAdmin) {
+    return res.status(403).json({ error: 'Только администратор может просматривать баны' });
+  }
+
+  try {
+    const { rows } = await pool.query(
+      'SELECT user_id, user_name, banned_at FROM banned_users ORDER BY banned_at DESC'
+    );
+    res.json(rows);
+  } catch (e) {
+    console.error('GET /api/admin/bans error:', e);
+    res.status(500).json({ error: 'Ошибка базы данных' });
+  }
+});
+
+// ---------- Health + статика ----------
 app.get('/healthz', (req, res) => res.send('ok'));
 
 app.use(express.static(path.join(__dirname, 'public')));

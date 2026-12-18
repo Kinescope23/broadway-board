@@ -10,6 +10,7 @@ const MAX_CAPTION_LENGTH = 200;
 
 let selectedPhotoBlob = null;
 let isAdmin = false;
+let cachedPosts = [];
 
 function escapeHtml(text) {
   const div = document.createElement('div');
@@ -21,18 +22,18 @@ function authHeaders(extra = {}) {
   return { Authorization: `tma ${initDataRaw}`, ...extra };
 }
 
-let cachedPosts = [];
-
 document.addEventListener('DOMContentLoaded', async () => {
   const modal = document.getElementById('create-modal');
   if (modal) modal.classList.add('hidden');
+
+  const bansModal = document.getElementById('bans-modal');
+  if (bansModal) bansModal.classList.add('hidden');
 
   const userNameEl = document.getElementById('user-name');
   if (userNameEl) {
     userNameEl.textContent = currentUser?.first_name || '';
   }
 
-  // Сначала узнаём права (isAdmin), потом рендерим ленту
   await loadMe();
   await loadPosts();
 
@@ -55,7 +56,21 @@ document.addEventListener('DOMContentLoaded', async () => {
       updateCharCounter();
     });
   }
+
+  const bansBtn = document.getElementById('bans-btn');
+  if (bansBtn) bansBtn.addEventListener('click', openBansModal);
+
+  const bansCloseBtn = document.getElementById('bans-close-btn');
+  if (bansCloseBtn) bansCloseBtn.addEventListener('click', closeBansModal);
 });
+
+function updateCharCounter() {
+  const captionInput = document.getElementById('caption-input');
+  const charCount = document.getElementById('char-count');
+  if (captionInput && charCount) {
+    charCount.textContent = captionInput.value.length;
+  }
+}
 
 async function loadPosts() {
   const app = document.getElementById('app');
@@ -73,35 +88,6 @@ async function loadPosts() {
   }
 }
 
-async function loadMe() {
-  try {
-    const res = await fetch(`${API_BASE}/api/me`, {
-      headers: authHeaders(),
-    });
-    if (!res.ok) return;
-    const data = await res.json();
-    const likesEl = document.getElementById('likes-left');
-    if (likesEl) likesEl.textContent = `${data.remaining}/3`;
-    if (data.isAdmin !== undefined) {
-      isAdmin = data.isAdmin;
-      // Если лента уже отрендерена — перерисовываем, чтобы появились крестики
-      if (cachedPosts.length > 0) {
-        renderGallery(cachedPosts);
-      }
-    }
-  } catch (e) {
-    console.warn('loadMe failed:', e);
-  }
-}
-
-function updateCharCounter() {
-  const captionInput = document.getElementById('caption-input');
-  const charCount = document.getElementById('char-count');
-  if (captionInput && charCount) {
-    charCount.textContent = captionInput.value.length;
-  }
-}
-
 function renderGallery(posts) {
   const app = document.getElementById('app');
   if (!app) return;
@@ -116,6 +102,7 @@ function renderGallery(posts) {
         .map(
           (post) => `
         <div class="poster-card" data-post-id="${post.id}">
+          ${isAdmin ? `<button class="ban-btn" onclick="banUser(${post.user_id})" title="Забанить">B</button>` : ''}
           ${isAdmin ? `<button class="delete-btn" onclick="deletePost(${post.id})" title="Удалить">×</button>` : ''}
           <div class="poster-image">
             <img src="${escapeHtml(post.photo_url)}" alt="Афиша" loading="lazy">
@@ -187,6 +174,53 @@ window.deletePost = async function (postId) {
     }
   });
 };
+
+window.banUser = async function (userId) {
+  if (!isAdmin) return;
+
+  tg.showConfirm('Забанить пользователя и удалить все его афиши безвозвратно?', async (confirmed) => {
+    if (!confirmed) return;
+
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/ban`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ userId }),
+      });
+
+      if (res.ok) {
+        await loadPosts();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        tg.showAlert(err.error || 'Ошибка бана');
+      }
+    } catch (e) {
+      tg.showAlert('Ошибка сети');
+    }
+  });
+};
+
+async function loadMe() {
+  try {
+    const res = await fetch(`${API_BASE}/api/me`, {
+      headers: authHeaders(),
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    const likesEl = document.getElementById('likes-left');
+    if (likesEl) likesEl.textContent = `${data.remaining}/3`;
+    if (data.isAdmin !== undefined) {
+      isAdmin = data.isAdmin;
+      const bansBtn = document.getElementById('bans-btn');
+      if (bansBtn) bansBtn.classList.toggle('hidden', !isAdmin);
+      if (cachedPosts.length > 0) {
+        renderGallery(cachedPosts);
+      }
+    }
+  } catch (e) {
+    console.warn('loadMe failed:', e);
+  }
+}
 
 function openModal() {
   const modal = document.getElementById('create-modal');
@@ -321,3 +355,60 @@ async function publishPost() {
     btn.textContent = 'Опубликовать';
   }
 }
+
+// ---------- Модалка банов ----------
+async function openBansModal() {
+  const modal = document.getElementById('bans-modal');
+  if (modal) modal.classList.remove('hidden');
+  await loadBans();
+}
+
+function closeBansModal() {
+  const modal = document.getElementById('bans-modal');
+  if (modal) modal.classList.add('hidden');
+}
+
+async function loadBans() {
+  const list = document.getElementById('bans-list');
+  if (!list) return;
+  list.innerHTML = `<div class="bans-empty">Загрузка...</div>`;
+
+  try {
+    const res = await fetch(`${API_BASE}/api/admin/bans`, {
+      headers: authHeaders(),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const bans = await res.json();
+
+    if (!bans.length) {
+      list.innerHTML = `<div class="bans-empty">Никто не забанен</div>`;
+      return;
+    }
+
+    list.innerHTML = bans
+      .map(
+        (b) => `
+      <div class="ban-item">
+        <div class="ban-item-info">
+          <span class="ban-item-name">${escapeHtml(b.user_name || 'Unknown')}</span>
+          <span class="ban-item-id">ID: ${b.user_id}</span>
+          <span class="ban-item-date">${new Date(b.banned_at).toLocaleString('ru-RU')}</span>
+        </div>
+        <button class="unban-btn" onclick="unbanUser(${b.user_id})">Разбанить</button>
+      </div>
+    `
+      )
+      .join('');
+  } catch (e) {
+    console.error('loadBans failed:', e);
+    list.innerHTML = `<div class="bans-empty">Ошибка загрузки</div>`;
+  }
+}
+
+window.unbanUser = async function (userId) {
+  if (!isAdmin) return;
+
+  try {
+    const res = await fetch(`${API_BASE}/api/admin/unban`, {
+      method: 'POST',
+      headers: authHeaders
